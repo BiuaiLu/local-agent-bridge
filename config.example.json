@@ -1,0 +1,39 @@
+{
+  "agents": {
+    "antigravity": {
+      "enabled": true,
+      "skip_permissions": false,
+      "workdir": "C:\\path\\to\\your\\projects"
+    },
+    "codex": {
+      "enabled": true,
+      "workdir": "C:\\path\\to\\your\\projects"
+    },
+    "doubao": {
+      "enabled": false,
+      "workdir": "C:\\path\\to\\your\\projects",
+      "mcp_server": "C:\\path\\to\\doubao-mcp\\server.mjs",
+      "model": "",
+      "thinking": ""
+    },
+    "dsh": {
+      "enabled": true,
+      "workdir": "C:\\path\\to\\your\\projects"
+    },
+    "echo": {
+      "enabled": true
+    },
+    "workbuddy": {
+      "enabled": true,
+      "skip_permissions": false,
+      "workdir": "C:\\path\\to\\your\\projects"
+    }
+  },
+  "config_version": 2,
+  "host": "127.0.0.1",
+  "port": 8765,
+  "token": "",
+  "workdir_whitelist": [
+    "C:\\path\\to\\your\\projects"
+  ]
+}
