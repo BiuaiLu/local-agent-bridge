@@ -3,6 +3,7 @@
 
 Runs the bridge in a temp dir on a scratch port. No agent CLIs required.
 """
+import hashlib
 import json
 import pathlib
 import shutil
@@ -32,11 +33,16 @@ def req(method, path, data=None, token=None):
         return e.code, json.loads(e.read())
 
 
-def main():
+def main(scoped=False):
     tmp = pathlib.Path(tempfile.mkdtemp(prefix="bridge-test-"))
     shutil.copy(ROOT / "bridge.py", tmp / "bridge.py")
     (tmp / "config.json").write_text(json.dumps({
         "host": "127.0.0.1", "port": PORT, "token": TOKEN,
+        **({"clients": {
+            key: {"sha256": hashlib.sha256(key.encode()).hexdigest(),
+                  "agents": ["echo"], "expires_at": 1 if key == "expired" else int(time.time()) + 600}
+            for key in (TOKEN, "other", "expired")
+        }, "token": "disabled"} if scoped else {}),
         "workdir_whitelist": [str(tmp)],
     }), encoding="utf-8")
     proc = subprocess.Popen([sys.executable, str(tmp / "bridge.py")],
@@ -50,7 +56,17 @@ def main():
             except Exception:
                 time.sleep(0.2)
         assert status == 200 and body["ok"], f"health failed: {status} {body}"
-        print("ok health")
+        assert "agents" not in body
+        assert req("GET", "/agents", token="wrong")[0] == 401
+        if scoped:
+            for key in ("disabled", "expired"):
+                assert req("GET", "/agents", token=key)[0] == 401
+            assert len(req("GET", "/agents", token=TOKEN)[1]["agents"]) == 1
+            data = {"agent_id": "echo", "instruction": "hello", "task_id": "once"}
+            assert req("POST", "/tasks", data, token=TOKEN)[0] == 202
+            assert req("GET", "/tasks/once", token="other")[0] == 404
+            assert req("POST", "/tasks", data, token="other")[0] == 409
+            print("ok client isolation and expiry")
 
         status, _ = req("GET", "/agents")
         assert status == 401, f"unauthenticated /agents should be 401, got {status}"
@@ -76,26 +92,31 @@ def main():
         status, body = req("POST", "/tasks",
                            {"agent_id": "antigravity", "instruction": "x",
                             "workdir": "/etc"}, token=TOKEN)
-        assert status == 202, f"submit failed: {status} {body}"
-        tid = body["task_id"]
-        for _ in range(50):
-            status, body = req("GET", f"/tasks/{tid}", token=TOKEN)
-            if body["status"] in ("done", "failed", "timeout"):
-                break
-            time.sleep(0.2)
-        assert body["status"] == "failed" and "白名单" in (body["error"] or ""), body
-        print("ok whitelist enforcement")
+        if scoped:
+            assert status == 403
+        else:
+            assert status == 202, f"submit failed: {status} {body}"
+            tid = body["task_id"]
+            for _ in range(50):
+                status, body = req("GET", f"/tasks/{tid}", token=TOKEN)
+                if body["status"] in ("done", "failed", "timeout"):
+                    break
+                time.sleep(0.2)
+            assert body["status"] == "failed" and "白名单" in (body["error"] or ""), body
+            print("ok whitelist enforcement")
 
         status, _ = req("POST", "/tasks",
                         {"agent_id": "nope", "instruction": "x"}, token=TOKEN)
-        assert status == 400, f"unknown agent should be 400, got {status}"
+        assert status == (403 if scoped else 400)
         print("ok unknown agent rejection")
 
         print("ALL TESTS PASSED")
     finally:
         proc.terminate()
+        proc.wait(timeout=5)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
 if __name__ == "__main__":
     main()
+    main(True)
