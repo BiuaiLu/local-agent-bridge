@@ -63,3 +63,26 @@ python tests/test_bridge.py
 ## 协议
 
 MIT，见 [LICENSE](LICENSE)。
+
+## 独立客户端令牌（可选）
+
+旧配置保持单令牌模式。切换前先停服务，每个客户端在可信终端单独执行一次：
+
+```sh
+python -c "import secrets,hashlib,time; t=secrets.token_urlsafe(32); print('Bearer secret:',t); print('sha256:',hashlib.sha256(t.encode()).hexdigest()); print('expires_at:',int(time.time())+2592000)"
+```
+
+把第一项保存在调用端的凭证管理器，用原令牌发送 Bearer 请求。后两项为摘要和 30 天后的 Unix 秒数。将以下字段合并到 config.json 顶层，替换两个示例值，清空旧 token 后重启：
+
+```json
+{
+  "token": "",
+  "clients": {
+    "scheduler": {"sha256": "替换为64位小写摘要", "agents": ["echo"], "expires_at": 1900000000}
+  }
+}
+```
+
+存在 clients 时旧令牌失效，空对象会阻止启动。每个名称用独立随机令牌，按需添加允许的 Agent ID。每次请求都检查期限。轮换时更换摘要与期限，撤销时移除对应条目并重启。撤销最后一个客户端时停服。重启会清空内存任务，请先等任务完成。
+
+仅可查询自己提交的任务。任务 ID 在进程内全局唯一，重复提交返回 409，建议由服务端生成。健康检查只返回状态和时间。标准输出记录时间、客户端名、方法、状态码和任务 ID，请勿将秘密放进名称或 ID。限制本机配置文件访问，仍需私有网络。授权某个 Agent 即允许调用其本地能力，业务审批和操作系统隔离仍需单独实施。
