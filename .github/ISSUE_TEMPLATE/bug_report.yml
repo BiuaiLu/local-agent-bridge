@@ -1,0 +1,53 @@
+name: Bug report
+description: Report a problem with the bridge or an adapter
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands / requests, in order. Redact your token.
+      placeholder: |
+        1. python bridge.py
+        2. curl http://127.0.0.1:8765/health
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / response body
+      description: Paste the bridge console output and the HTTP response. Remove tokens and personal paths.
+      render: text
+  - type: input
+    id: os
+    attributes:
+      label: OS and version
+      placeholder: "Windows 11 / macOS 15 / Ubuntu 24.04"
+    validations:
+      required: true
+  - type: input
+    id: python
+    attributes:
+      label: Python version
+      placeholder: "3.12.x (python --version)"
+    validations:
+      required: true
+  - type: input
+    id: agent
+    attributes:
+      label: Agent / adapter involved
+      placeholder: "echo / codex / antigravity / dsh / workbuddy / doubao"
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or version
+      placeholder: "git rev-parse --short HEAD"

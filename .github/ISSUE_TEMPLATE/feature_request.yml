@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest an adapter, endpoint, or improvement
+title: "[Feature] "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / use case
+      description: What are you trying to do that the bridge cannot do today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it behave? Note any CLI/API of the agent you want supported, with a link to its docs.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - New agent adapter
+        - HTTP API
+        - Security / auth
+        - Docs
+        - Other
