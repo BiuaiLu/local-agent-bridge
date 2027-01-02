@@ -15,6 +15,7 @@
 安全：只监听 BRIDGE_HOST（默认 127.0.0.1）；除 /health 外均需 Bearer Token。
 配置见 config.json（同目录），Token 首次启动自动生成并写入 config.json。
 """
+import hashlib
 import json
 import os
 import pathlib
@@ -107,17 +108,42 @@ def load_config():
     if old_version < CONFIG_VERSION:
         cfg["config_version"] = CONFIG_VERSION
         changed = True
-    if not cfg.get("token"):
+    if "clients" not in cfg and not cfg.get("token"):
         cfg["token"] = secrets.token_urlsafe(32)
         changed = True
         print(f"[bridge] 已生成 Token 并写入 {CONFIG_PATH}，请勿外泄")
     if changed:
+        if os.name == "posix":
+            CONFIG_PATH.touch(mode=0o600, exist_ok=True)
+            CONFIG_PATH.chmod(0o600)
         CONFIG_PATH.write_text(json.dumps(cfg, ensure_ascii=False, indent=2),
                                encoding="utf-8")
     return cfg
 
 
+def client_index(cfg):
+    if "clients" not in cfg:
+        return None
+    clients = cfg["clients"]
+    if not isinstance(clients, dict) or not clients:
+        raise ValueError("clients must be a nonempty object")
+    index = {}
+    for name, policy in clients.items():
+        digest = policy["sha256"]
+        allowed = policy["agents"]
+        expiry = policy["expires_at"]
+        if (not name or len(digest) != 64 or digest in index
+                or any(c not in "0123456789abcdef" for c in digest)
+                or not isinstance(allowed, list)
+                or any(a not in cfg["agents"] for a in allowed)
+                or type(expiry) is not int or expiry <= 0):
+            raise ValueError("Invalid client policy or duplicate digest")
+        index[digest] = (name, allowed, expiry)
+    return index
+
+
 CFG = load_config()
+CLIENTS = client_index(CFG)
 
 
 def now():
@@ -444,36 +470,58 @@ def execute(task):
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
-        print(f"[bridge] {self.address_string()} {fmt % args}")
+        # Avoid logging arbitrary request lines or query strings.
+        pass
 
     def send_json(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        print(json.dumps({"time": now(), "client": getattr(self, "client_id", None),
+                          "method": self.command, "status": code,
+                          "task_id": obj.get("task_id")}), flush=True)
         self.send_response(code)
+        self.send_header("Cache-Control", "no-store")
+        if code == 401:
+            self.send_header("WWW-Authenticate", "Bearer")
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
 
     def authorized(self):
-        return self.headers.get("Authorization", "") == f"Bearer {CFG['token']}"
+        headers = self.headers.get_all("Authorization", [])
+        if len(headers) != 1 or not headers[0].startswith("Bearer "):
+            return False
+        token = headers[0][7:]
+        if not token or not token.isascii():
+            return False
+        if CLIENTS is None:
+            if not secrets.compare_digest(token.encode(), CFG["token"].encode()):
+                return False
+            self.client_id, self.allowed = "legacy", CFG["agents"]
+            return True
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        for expected, (name, allowed, expiry) in CLIENTS.items():
+            if secrets.compare_digest(digest, expected) and time.time() < expiry:
+                self.client_id, self.allowed = name, allowed
+                return True
+        return False
 
     def do_GET(self):
         if self.path == "/health":
-            return self.send_json(200, {"ok": True, "time": now(),
-                                        "agents": list(CFG["agents"].keys())})
+            return self.send_json(200, {"ok": True, "time": now()})
         if not self.authorized():
             return self.send_json(401, {"error": "unauthorized"})
         if self.path == "/agents":
             agents = [{"id": aid, "name": a["name"], "skills": a["skills"],
                        "concurrency": a.get("concurrency", 1),
                        "status": "online" if a.get("enabled") else "offline"}
-                      for aid, a in CFG["agents"].items()]
+                      for aid, a in CFG["agents"].items() if aid in self.allowed]
             return self.send_json(200, {"agents": agents})
         if self.path.startswith("/tasks/"):
             tid = self.path.split("/", 2)[2]
             with LOCK:
                 task = TASKS.get(tid)
-            if not task:
+            if not task or task['owner'] != self.client_id:
                 return self.send_json(404, {"error": "task not found"})
             return self.send_json(200, {k: task.get(k) for k in
                 ("task_id", "agent_id", "status", "result", "evidence", "error",
@@ -490,14 +538,22 @@ class Handler(BaseHTTPRequestHandler):
             payload = json.loads(self.rfile.read(length).decode("utf-8"))
         except Exception:
             return self.send_json(400, {"error": "invalid json"})
-        agent_id = payload.get("agent_id")
+        if not isinstance(payload, dict) or not isinstance(payload.get("agent_id"), str):
+            return self.send_json(400, {"error": "invalid task"})
+        agent_id = payload["agent_id"]
+        if CLIENTS is not None and agent_id not in self.allowed:
+            return self.send_json(403, {"error": "forbidden"})
         if agent_id not in ADAPTERS or \
                 not CFG["agents"].get(agent_id, {}).get("enabled"):
             return self.send_json(400, {"error": f"agent 不可用: {agent_id}"})
         if not payload.get("instruction"):
             return self.send_json(400, {"error": "instruction 不能为空"})
+        tid = payload.get("task_id") or uuid.uuid4().hex
+        if not isinstance(tid, str) or len(tid) > 128 or not tid.isprintable():
+            return self.send_json(400, {"error": "invalid task_id"})
         task = {
-            "task_id": payload.get("task_id") or uuid.uuid4().hex,
+            "owner": self.client_id,
+            "task_id": tid,
             "agent_id": agent_id,
             "role": payload.get("role", ""),
             "instruction": payload["instruction"],
@@ -510,7 +566,9 @@ class Handler(BaseHTTPRequestHandler):
             "started_at": None, "finished_at": None,
         }
         with LOCK:
-            TASKS[task["task_id"]] = task
+            if tid in TASKS:
+                return self.send_json(409, {"error": "duplicate task_id"})
+            TASKS[tid] = task
         threading.Thread(target=execute, args=(task,), daemon=True).start()
         return self.send_json(202, {"task_id": task["task_id"], "status": "queued"})
 
